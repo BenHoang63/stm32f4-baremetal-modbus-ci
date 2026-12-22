@@ -1,6 +1,10 @@
 # Project Steps
 This is the step-by-step guide used to complete this project.
 
+## References
+- STM32F446RE Datasheet: https://www.st.com/resource/en/datasheet/stm32f446mc.pdf
+- LSM6DS3 Datasheet: https://www.st.com/resource/en/datasheet/lsm6ds3tr-c.pdf
+
 ## Software
 The IDE used is Antigravity, and the extensions used are:
 - clangd
@@ -102,4 +106,130 @@ could you add an erase shortcut to the makefile? then could you add firmware, te
 - Commit the changes and push them to Github.
 - Go to the Github repo and click on the "Actions" tab. You should see the CI pipeline running.
 
-### 6. Implement a Unit Testing Framework
+### 6. Implement the Bare-Metal SPI Driver
+The bus/peripheral driver (in this case, the SPI driver) is the code that configures the SPI bus and moves bytes back and forth over the wires.
+- First, we focus on the breakout board (the accelerometer/gyroscope). We will dedicate the `SPI1` bus for this board. 
+    - Refer the STM32F446 datasheet. Look under the Alternate Functions table for "SPI1". All the pins we need are in that column. 
+    - SPI1 Pins:
+        ```plaintext
+        SPI1_SCK  -> PB3
+        SPI1_MISO -> PA6
+        SPI1_MOSI -> PA7
+        SPI1_CS   -> PB6 (we can use whatever GPIO for CS)
+        ```
+- In the `drivers` folder, create `spi.h` and `spi.c`.
+    - We need 4 functions:
+        ```c
+        void SPI1_init(void);
+        void SPI1_cs_high(void);
+        void SPI1_cs_low(void);
+        uint8_t SPI1_transfer(uint8_t tx_byte); // we will implement this later
+        ```
+    - In `spi.h`, use `#include <stdint.h>` and define the functions above.
+    - In `spi.c`, we follow the steps:
+        1. Implement `SPI1_cs_high()` and `SPI1_cs_low()`. Use BSRR to set (high) and reset (low) our chosen CS pin PB6.
+        2. Implement `SPI1_init()`.
+            - Enable RCC clocks.
+                - SPI1 clock is in APB2 bus
+                - GPIOA and GPIOB clocks are in AHB1 bus
+            - Configure the CS pin PB6.
+                - Since CS is active LOW, we run `SPI1_cs_high()` first, so the breakout board is initialized as inactive. 
+                - Set the `MODER` to output mode (`01`).
+                - Set the `OTYPER` to push-pull (`0`).
+                - Set the `OSPEEDR` to high speed (`11`).
+            - Configure the remaining (SCK, MISO, MOSI) SPI1 pins.
+                - Set the `MODER` of the pins to alternate function mode (`10`).
+                - Set the `OSPEEDR` of the pins to high speed (`11`).
+                - Set the `AFR[0]` for the pins to `0101`. (SPI1 alternate function).
+            - Configure the SPI1 bus itself.
+                - Fully clear the `CR1` register first to ensure a known state.
+                - Set the master bit `MSTR`. The master bit controls the SPI bus (it drives SCK).
+                - Set `CPOL` and `CPHA` bits. 
+                - Set the Baud Rate Prescaler to `011`, using bits `BR0` and `BR1`. 
+                    $$f_{SCK} = \frac{f_{\text{APB2}}}{2^{BR+1}}$$
+                - Set the `SSM` and `SSI` bits. These tell the SPI that there is only one master on the bus (two would mean we are using 2 or more STM32s on the same SPI bus)
+                - Enable the SPI bus by setting `SPE`.
+        3. Implement `SPI1_transfer()`.
+            - We focus on reading from the SPI's Status Register `SR` and writing to the SPI's Data Register `DR`.
+            
+                | Bit/Flag | Bit Name          | Description                                                                   |
+                | :------: | :---------------: | :---------------------------------------------------------------------------- |
+                | TXE      | Transmit Empty    | Becomes HIGH when the transmit buffer is empty and ready to receive new data. |
+                | RXNE     | Receive Not Empty | Becomes HIGH when the receive buffer is not empty and contains received data. |
+                | BSY      | Busy              | Becomes HIGH when the SPI bus is busy.                                        |
+
+            - Use a while loop to wait for the `TXE` flag to raise.
+            - Once `TXE` is raised, write the data to `DR`.
+            - Use a while loop to wait for the `RXNE` flag to be raised.
+            - Once `RXNE` is raised, read the data from `DR`.
+            - Use a while loop to wait for the `BSY` flag to be cleared, then return the received byte.
+
+### 7. Implement the LSM6DS3 Breakout Driver
+- In the `drivers` folder, create `lsm6ds3.h` and `lsm6ds3.c`.
+- First, we build the WHO_AM_I functions.
+    - In `lsm6ds3.h`, use `#include <stdint.h>` and define the values & functions below:
+        ```c
+        #define LSM6DS3_REG_WHOAMI 0x0FU
+        #define LSM6DS3_WHOAMI 0x69U
+        uint8_t lsm6ds3_read_reg(uint8_t reg_addr);
+        uint8_t lsm6ds3_read_whoami(void);
+        ```
+    - In `lsm6ds3.c`, we follow the steps:
+        1. Implement `lsm6ds3_read_reg()`. 
+            - Prepare our txbyte as `reg_addr` | 0x80. (MSB = 1 for reading)
+            - Call `SPI1_cs_low` to activate the sensor.
+            - Call `SPI1_transfer(txbyte)` to send the register address.
+            - Call `SPI1_transfer(0x00)` to receive the actual value from the register.
+            - Call `SPI1_cs_high` to deactivate the sensor.
+            - Return the received byte.
+        2. Implement `lsm6ds3_read_whoami()`.
+            - Call and return the `lsm6ds3_read_reg()` function with the `WHOAMI` register address.
+- Next, we build the data control functions.
+    - The LSM6DS3 has 3 control registers and 2 output registers we look at (these can be found on the datasheet):
+
+        | Register               | Description                    | Address        |
+        | --------------------   | ------------------------------ | -------------- |
+        | CTRL1_XL               | Accelerometer Control Register | 0x10           |
+        | CTRL2_G                | Gyroscope Control Register     | 0x11           |
+        | CTRL3_C                | Control Register 3             | 0x12           |
+        | OUTX_L_G to OUTZ_H_G   | Gyroscope Data                 | 0x22 to 0x27   |
+        | OUTX_L_XL to OUTZ_H_XL | Accelerometer Data             | 0x28 to 0x2D   |
+
+    - In `lsm6ds3.h`, add our new functions and a struct to hold the data:
+        ```c
+        typedef struct {
+            int16_t x;
+            int16_t y;
+            int16_t z;
+        } lsm6ds3_vec3_t;
+
+        void lsm6ds3_write_reg(uint8_t reg_addr, uint8_t value);
+        void lsm6ds3_read_regs(uint8_t start_addr, uint8_t *buffer, uint8_t length);
+
+        void lsm6ds3_init(void);
+        void lsm6ds3_read_accel(lsm6ds3_vec3_t *out);
+        void lsm6ds3_read_gyro(lsm6ds3_vec3_t *out);
+        ```
+    - In `lsm6ds3.c`, we follow the steps:
+        1. Implement `lsm6ds3_write_reg()`.
+            - Similar to `lsm6ds3_read_reg()`, but the MSB is bit masked to 0.
+        2. Implement `lsm6ds3_read_regs()`. This one will read a range of registers as a "burst".
+            - Similar to `lsm6ds3_read_reg()`, but we read multiple times to fill the `buffer`.
+            - The `IF_INC` bit in `CTRL3_C` register (which is set in `lsm6ds3_init()`) allows us to read multiple registers sequentially, so we don't have to manually increment the register address in the loop.
+        3. Implement `lsm6ds3_init()`.
+            - For the `CTRL1_XL` register:
+                - Set the `ODR` bits to 104 Hz. We check the value in the datasheet. For 104 Hz, the `ODR` field should be `0b0100`.
+                - Set the `FS` bits to ±2 g. We check the value in the datasheet, so the field should be `0b00`.
+            - For the `CTRL2_G` register:
+                - Set the `ODR` bits to 104 Hz. We check the value in the datasheet. For 104 Hz, the `ODR` field should be `0b0100`.
+                - Set the `FS` bits to ±250 dps. We check the value in the datasheet, so the field should be `0b00`.
+            - For the `CTRL3_C` register, set the `IF_INC` and `BDU` bits.
+        4. Create a static helper function `combine_bytes(uint8_t lsb, uint8_t msb)` that combines two bytes into a 16-bit integer.
+        5. Implement `lsm6ds3_read_accel()` and `lsm6ds3_read_gyro()`. In both of these functions, we first call `lsm6ds3_read_regs()` to read the accelerometer/gyroscope data, and then use the helper function to combine the bytes into a 16-bit integer.
+            - Create a buffer of 6 bytes.
+            - Call `lsm6ds3_read_regs()` to read the accelerometer/gyroscope data.
+            - For each axis, use the helper function to combine the bytes into a 16-bit integer.
+            - Store the data in the `out` struct.
+
+        
+    
