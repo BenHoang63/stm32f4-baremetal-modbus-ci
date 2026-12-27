@@ -3,7 +3,8 @@ This is the step-by-step guide used to complete this project.
 
 ## References
 - STM32F446RE Datasheet: https://www.st.com/resource/en/datasheet/stm32f446mc.pdf
-- LSM6DS3 Datasheet: https://www.st.com/resource/en/datasheet/lsm6ds3tr-c.pdf
+- LSM6DS3 Datasheet: https://www.scribd.com/document/603653398/LSM6DS3-datasheet
+- W25Q128 Datasheet: https://www.mouser.com/datasheet/2/949/Winbond_Electronics_Corporation_09_06_2024_W25Q128-3501276.pdf
 
 ## Software
 The IDE used is Antigravity, and the extensions used are:
@@ -231,5 +232,62 @@ The bus/peripheral driver (in this case, the SPI driver) is the code that config
             - For each axis, use the helper function to combine the bytes into a 16-bit integer.
             - Store the data in the `out` struct.
 
-        
+### 8. Implement the W25Q128 Breakout Driver
+- Add to the SPI driver.
+    - In `spi.h`, add everything we have for SPI1, but for `SPI2`.
+        ```c
+        void SPI2_init(void);
+        void SPI2_cs_high(void);
+        void SPI2_cs_low(void);
+        uint8_t SPI2_transfer(uint8_t txbyte);
+        ```
+    - In `spi.c`, implement the functions for SPI2. Follow the same steps as SPI1, but this time with different pins.
+        - For `SPI2_init()`, we don't need to set `CPOL` or `CPHA` because the W25Q128 expects those two bits to be 0.
+- In the `drivers` folder, create `w25q128.h` and `w25q128.c`.
+- In `w25q128.h`, define the functions:
+    ```c
+    uint32_t w25q128_read_jedec_id(void);
+    uint8_t  w25q128_read_status_reg1(void);
+    void     w25q128_wait_busy(void);
+    void     w25q128_write_enable(void);
+
+    void     w25q128_read_data(uint32_t addr, uint8_t *buf, uint32_t len);
+    void     w25q128_sector_erase_4k(uint32_t addr);
+    void     w25q128_page_program(uint32_t addr, const uint8_t *data, uint16_t len);
+    ```
+- Build the JEDEC ID function. 
+    - JEDEC is an industry standard, 3-byte code that tells us the manufacturer, the memory type, and the memory capacity.
+    - Although not necessary, we create a function `w25q128_read_jedec_id()` that reads the JEDEC ID of the chip.
+    - Similar process to `lsm6ds3_read_reg()`, but for `txbyte`, we use the W25Q128's JEDEC ID register address `0x9F` (this number found in W25Q128 datasheet, Instruction Set Table)
+- Implement the data control functions.
+    - For the W25Q128, there are 5 essential operations:
+        1. Read Status
+        2. Write Enable
+        3. Sector Erase
+        4. Page Program
+        5. Read Data
+    - Implement a helper function `static void w25q128_send_addr24(uint32_t addr)` that sends a desired 24-bit address (we use a 32-bit int just to be safe) to the W25Q128.
+        - This function assumes CS is already set low, and that it will be set high after running.
+        - Use `SPI2_transfer()` to send the first 8 most-significant bits of the address, then the next 8, then the final 8.
+    - Implement `w25q128_read_status_reg1()`.
+        - Enable the chip, send the status register 1 address (`0x05` according to the datasheet), read the value, and disable the chip.
+    - Implement `w25q128_wait_busy()`.
+        - Wait until `w25q128_read_status_reg1()` returns a value where the BUSY bit (the LSB) is 0.
+    - Implement `w25q128_write_enable()`.
+        - Enable the chip, send the write enable instruction (`0x06` according to the datasheet), and disable the chip.
+    - Implement `w25q128_read_data()`.
+        - Enable the chip, send the read enable instruction (`0x03` according to the datasheet), and send the 24-bit address (using the helper function)
+        - For each byte requested, call `SPI2_transfer(0x00)` and store the result in the `buf`.
+        - Disable the chip.
+    - Implement `w25q128_sector_erase_4k()`.
+        - A sector is 4kB.
+        - Call the write enable function, then enable the chip and send the sector erase instruction (`0x20` according to the datasheet). Then send the 24-bit address.
+        - Disable the chip, then wait until the chip is not busy.
+    - Implement `w25q128_page_program()`.
+        - A page is 256 bytes.
+        - Return if `len` is not in [1, 256].
+        - Otherwise, call the write enable function, then enable the chip and send the page program instruction (`0x02` according to the datasheet). Then send the 24-bit address.
+        - For each byte in the `data` array, send it using `SPI2_transfer()`.
+        - Disable the chip, then wait until the chip is not busy.
+
     

@@ -4,7 +4,7 @@
 #include <stdint.h>
 
 #define LSM6DS3_REG_WHOAMI 0x0FU
-#define LSM6DS3_WHOAMI 0x6CU
+#define LSM6DS3_WHOAMI 0x69U
 
 #define LSM6DS3_REG_CTRL1_XL 0x10
 #define LSM6DS3_REG_CTRL2_G 0x11

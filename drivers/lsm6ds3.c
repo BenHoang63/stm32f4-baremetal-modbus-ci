@@ -1,5 +1,6 @@
 #include "lsm6ds3.h"
 #include "spi.h"
+#include <stdint.h>
 
 uint8_t lsm6ds3_read_reg(uint8_t reg_addr) {
     uint8_t txbyte = (uint8_t)(reg_addr | 0x80U); // 0x80 -> MSB set to 1 (read)
@@ -32,9 +33,10 @@ void lsm6ds3_read_regs(uint8_t start_addr, uint8_t *buffer, uint8_t length) {
 
     SPI1_cs_low();
     (void)SPI1_transfer(txbyte);
-    for (uint16_t i = 0; i < length; ++i)
+    for (uint16_t i = 0; i < length; ++i) {
         // IF_INC in CTRL3_C register allows us to read multiple registers sequentially 
         buffer[i] = SPI1_transfer(0x00U);
+    }
     SPI1_cs_high();
 }
 
@@ -44,8 +46,9 @@ void lsm6ds3_init(void) {
     lsm6ds3_write_reg(LSM6DS3_REG_CTRL3_C,  0b01000100);  // IF_INC, BDU
 }
 
-static uint16_t combine_bytes(uint8_t lsb, uint8_t msb) {
-    return (uint16_t)(msb << 8U | lsb);
+static int16_t combine_bytes(uint8_t lsb, uint8_t msb) {
+    uint16_t raw = (uint16_t)((((uint16_t)msb) << 8U) | (uint16_t)lsb);
+    return (int16_t)raw;
 }
 
 void lsm6ds3_read_accel(lsm6ds3_vec3_t *out) {
